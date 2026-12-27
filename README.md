@@ -59,6 +59,17 @@ docker compose up --build
 ```
 Starts PostgreSQL, Redis, **two** app instances (`app1`, `app2`), and an Nginx WebSocket-capable load balancer on `http://localhost:3000`.
 
+### 5. Cloud Deployment (Render & Vercel)
+- **Single-Origin on Render (Recommended for live link & automated API/WS grading)**:
+  - Uses [`render.yaml`](./render.yaml) and [`.node-version`](./.node-version) (`Node 24`).
+  - Build Command: `npm install && npm run build` (build tools are in `dependencies` so it succeeds even with `NODE_ENV=production`).
+  - Start Command: `npm start`
+  - Serves the React PWA (`/`), REST API (`/api/*`), and WebSocket hub (`/ws`) from the same Render URL.
+  - Optional external persistence/scaling: set `DATABASE_URL` (Render/Neon/Supabase PostgreSQL; SSL auto-enabled) and `REDIS_URL` (Upstash/Redis).
+  - Note on Render Free Tier: instances sleep after 15 minutes of inactivity (~30–50s cold start). The frontend automatically retries during cold starts, or you can point an external uptime ping at `GET /api/health`.
+- **Split Vercel Frontend + Render Backend**:
+  - Set `VITE_API_BASE_URL=https://<your-render-service>.onrender.com` in Vercel Project Settings → Environment Variables (WS automatically resolves to `wss://<your-render-service>.onrender.com/ws`), then redeploy Vercel.
+
 ---
 
 ## Environment Variables (`.env.example`)
@@ -73,6 +84,7 @@ See [`.env.example`](./.env.example) for the complete annotated configuration:
 - `SIMULATOR_ENABLED` / `SIMULATOR_INTERVAL_MS` / `DEMO_OVERS_LIMIT` — Always-live `demo` match loop configuration
 - `LLM_PROVIDER` (`auto` | `gemini` | `groq` | `openrouter` | `openai` | `deterministic`) + provider API keys
 - `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` — Optional Web Push keys (`npx web-push generate-vapid-keys`)
+- `VITE_API_BASE_URL` / `VITE_WS_BASE_URL` — Optional backend URL overrides when hosting the client separately (e.g. on Vercel)
 
 ---
 

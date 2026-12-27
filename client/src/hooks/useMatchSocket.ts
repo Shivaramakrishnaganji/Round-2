@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../api';
+import { wsUrl } from '../config';
 import type {
   BallRecord,
   ChatMessage,
@@ -39,6 +40,7 @@ export function useMatchSocket(
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'connecting'
   );
   const [loading, setLoading] = useState(true);
+  const [wakingUp, setWakingUp] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cachedTimestamp, setCachedTimestamp] = useState<string | null>(null);
 
@@ -46,6 +48,8 @@ export function useMatchSocket(
   const matchRef = useRef<MatchSnapshot | null>(null);
   const ballsRef = useRef<BallRecord[]>([]);
   const reconnectAttemptRef = useRef<number>(0);
+  const initAttemptRef = useRef<number>(0);
+  const initRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onWicketRef = useRef(onWicket);
   const onOverScoredRef = useRef(onOverScored);
   onWicketRef.current = onWicket;
@@ -73,6 +77,11 @@ export function useMatchSocket(
   }, []);
 
   const refreshInitialData = useCallback(async () => {
+    if (initRetryTimerRef.current) {
+      clearTimeout(initRetryTimerRef.current);
+      initRetryTimerRef.current = null;
+    }
+
     try {
       const [{ match: m }, { leaderboard: lb }, { messages }] = await Promise.all([
         api.getMatch(matchId),
@@ -89,6 +98,9 @@ export function useMatchSocket(
       lastSeqRef.current = Math.max(lastSeqRef.current, m.lastSeq);
       setCachedTimestamp(null);
       setError(null);
+      setWakingUp(false);
+      setLoading(false);
+      initAttemptRef.current = 0;
       saveOfflineSnapshot(m, merged);
     } catch {
       const cached = loadOfflineSnapshot();
@@ -100,11 +112,25 @@ export function useMatchSocket(
         lastSeqRef.current = cached.snapshot.lastSeq;
         setCachedTimestamp(cached.cachedAt);
         setStatus('offline');
+        setWakingUp(false);
+        setLoading(false);
+      } else if (
+        typeof navigator !== 'undefined' &&
+        navigator.onLine &&
+        initAttemptRef.current < 15 &&
+        !matchRef.current
+      ) {
+        // Tolerate Render free-tier cold start (~35-55s) before surfacing fatal error
+        initAttemptRef.current += 1;
+        setWakingUp(true);
+        initRetryTimerRef.current = setTimeout(() => {
+          void refreshInitialData();
+        }, 3500);
       } else {
-        setError('Unable to load live match data. Please check your connection.');
+        setWakingUp(false);
+        setLoading(false);
+        setError('Unable to load live match data. Please check your connection or backend URL.');
       }
-    } finally {
-      setLoading(false);
     }
   }, [matchId, mergeBalls]);
 
@@ -122,11 +148,8 @@ export function useMatchSocket(
         return;
       }
 
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const sinceParam = lastSeqRef.current > 0 ? `&since=${lastSeqRef.current}` : '';
-      const url = `${protocol}//${window.location.host}/ws?matchId=${encodeURIComponent(
-        matchId
-      )}${sinceParam}`;
+      const url = wsUrl(`/ws?matchId=${encodeURIComponent(matchId)}${sinceParam}`);
 
       setStatus(reconnectAttemptRef.current > 0 ? 'reconnecting' : 'connecting');
       ws = new WebSocket(url);
@@ -136,6 +159,7 @@ export function useMatchSocket(
         reconnectAttemptRef.current = 0;
         setStatus('connected');
         setCachedTimestamp(null);
+        setWakingUp(false);
         setError(null);
       };
 
@@ -153,7 +177,9 @@ export function useMatchSocket(
             }
             const nextBalls = mergeBalls(data.match.recentBalls, data.match.edition);
             saveOfflineSnapshot(data.match, nextBalls);
+            setWakingUp(false);
             setLoading(false);
+            setError(null);
             return;
           }
 
@@ -272,6 +298,7 @@ export function useMatchSocket(
     return () => {
       active = false;
       if (retryTimer) clearTimeout(retryTimer);
+      if (initRetryTimerRef.current) clearTimeout(initRetryTimerRef.current);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       ws?.close();
@@ -285,8 +312,12 @@ export function useMatchSocket(
     leaderboard,
     status,
     loading,
+    wakingUp,
     error,
     cachedTimestamp,
-    retry: refreshInitialData,
+    retry: () => {
+      initAttemptRef.current = 0;
+      return refreshInitialData();
+    },
   };
 }

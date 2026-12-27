@@ -20,6 +20,9 @@ export class MatchService {
   private readonly config: AppConfig;
   private simulatorTimer: NodeJS.Timeout | null = null;
   private readonly matchLocks = new Map<string, Promise<unknown>>();
+  private readonly snapshotCache = new Map<string, { snapshot: MatchSnapshot; ts: number }>();
+  private readonly inflightSnapshots = new Map<string, Promise<MatchSnapshot | null>>();
+  private readonly unsubscribePubSub: () => void;
 
   constructor(
     store: DataStore,
@@ -33,6 +36,14 @@ export class MatchService {
     this.aiService = aiService;
     this.pushService = pushService;
     this.config = config;
+
+    this.unsubscribePubSub = this.pubsub.subscribe((event) => {
+      if (event.type === 'ball' || event.type === 'match_state') {
+        this.snapshotCache.set(event.matchId, { snapshot: event.match, ts: Date.now() });
+      } else if (event.type === 'innings_summary' || event.type === 'commentary_update') {
+        this.snapshotCache.delete(event.matchId);
+      }
+    });
   }
 
   private withMatchLock<T>(matchId: string, fn: () => Promise<T>): Promise<T> {
@@ -47,24 +58,38 @@ export class MatchService {
   }
 
   async getMatchSnapshot(matchId: string): Promise<MatchSnapshot | null> {
-    const match = await this.store.getMatch(matchId);
-    if (!match) return null;
-    const [balls, summaries] = await Promise.all([
-      this.store.getEditionBalls(matchId, match.edition),
-      this.store.getInningsSummaries(matchId, match.edition),
-    ]);
-    return computeMatchSnapshot(match, balls, summaries);
+    const cached = this.snapshotCache.get(matchId);
+    if (cached && Date.now() - cached.ts < 5000) {
+      return cached.snapshot;
+    }
+
+    const inflight = this.inflightSnapshots.get(matchId);
+    if (inflight) return inflight;
+
+    const loader = (async () => {
+      const match = await this.store.getMatch(matchId);
+      if (!match) return null;
+      const [balls, summaries] = await Promise.all([
+        this.store.getEditionBalls(matchId, match.edition),
+        this.store.getInningsSummaries(matchId, match.edition),
+      ]);
+      const snap = computeMatchSnapshot(match, balls, summaries);
+      this.snapshotCache.set(matchId, { snapshot: snap, ts: Date.now() });
+      return snap;
+    })().finally(() => {
+      this.inflightSnapshots.delete(matchId);
+    });
+
+    this.inflightSnapshots.set(matchId, loader);
+    return loader;
   }
 
   async listMatchSnapshots(): Promise<MatchSnapshot[]> {
     const matches = await this.store.listMatches();
     return Promise.all(
       matches.map(async (m) => {
-        const [balls, summaries] = await Promise.all([
-          this.store.getEditionBalls(m.id, m.edition),
-          this.store.getInningsSummaries(m.id, m.edition),
-        ]);
-        return computeMatchSnapshot(m, balls, summaries);
+        const snap = await this.getMatchSnapshot(m.id);
+        return snap!;
       })
     );
   }
@@ -87,6 +112,7 @@ export class MatchService {
       clearInterval(this.simulatorTimer);
       this.simulatorTimer = null;
     }
+    this.unsubscribePubSub();
   }
 
   private async tickDemoSimulator(): Promise<void> {

@@ -1,3 +1,4 @@
+import { apiUrl } from './config';
 import type {
   BallRecord,
   ChatMessage,
@@ -32,7 +33,7 @@ async function request<T>(
     headers.Authorization = `Bearer ${token}`;
   }
 
-  const res = await fetch(path, { ...options, headers });
+  const res = await fetch(apiUrl(path), { ...options, headers });
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
     throw new ApiError(

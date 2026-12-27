@@ -106,7 +106,7 @@ export function App() {
     [refreshPredictions, showToast, token]
   );
 
-  const { match, balls, chat, leaderboard, status, loading, error, cachedTimestamp, retry } =
+  const { match, balls, chat, leaderboard, status, loading, wakingUp, error, cachedTimestamp, retry } =
     useMatchSocket(matchId, handleWicketAlert, handleOverScored);
 
   const matchEdition = match?.edition;
@@ -252,6 +252,14 @@ export function App() {
       <main className="mx-auto max-w-7xl px-3 pt-4 sm:px-6">
         {loading && !match ? (
           <div className="space-y-4">
+            {wakingUp && (
+              <div
+                role="status"
+                className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-200"
+              >
+                Waking up live match server (cold start can take ~30–50 seconds on free tier). Retrying automatically...
+              </div>
+            )}
             <div className="h-44 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/70" />
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="h-72 animate-pulse rounded-2xl border border-slate-800 bg-slate-900/70" />

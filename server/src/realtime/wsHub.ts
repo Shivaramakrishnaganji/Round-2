@@ -26,6 +26,11 @@ export class WsHub {
   private readonly snapshotLoader: SnapshotLoader;
   private readonly unsubscribePubSub: () => void;
   private readonly heartbeatTimer: NodeJS.Timeout;
+  private readonly cachedSnapshots = new Map<string, { json: string; seq: number; ts: number }>();
+  private readonly inflightSnapshotFrames = new Map<
+    string,
+    Promise<{ json: string; seq: number } | null>
+  >();
 
   constructor(
     httpServer: HttpServer,
@@ -37,7 +42,7 @@ export class WsHub {
     this.pubsub = pubsub;
     this.snapshotLoader = snapshotLoader;
 
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
 
     httpServer.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
       const url = new URL(req.url || '/', 'http://localhost');
@@ -122,6 +127,40 @@ export class WsHub {
     }
   }
 
+  private async getCachedSnapshotFrame(
+    matchId: string
+  ): Promise<{ json: string; seq: number } | null> {
+    const cached = this.cachedSnapshots.get(matchId);
+    if (cached && Date.now() - cached.ts < 3000) {
+      return cached;
+    }
+
+    const inflight = this.inflightSnapshotFrames.get(matchId);
+    if (inflight) return inflight;
+
+    const task = (async () => {
+      const [snapshot, recentChat] = await Promise.all([
+        this.snapshotLoader.getMatchSnapshot(matchId),
+        this.store.getRecentChat(matchId, 40),
+      ]);
+      if (!snapshot) return null;
+      const json = JSON.stringify({
+        type: 'snapshot',
+        matchId,
+        match: snapshot,
+        chat: recentChat,
+      });
+      const entry = { json, seq: snapshot.lastSeq, ts: Date.now() };
+      this.cachedSnapshots.set(matchId, entry);
+      return entry;
+    })().finally(() => {
+      this.inflightSnapshotFrames.delete(matchId);
+    });
+
+    this.inflightSnapshotFrames.set(matchId, task);
+    return task;
+  }
+
   private async handleConnection(ws: WebSocket, url: URL): Promise<void> {
     const matchId = (url.searchParams.get('matchId') || 'demo').trim();
     const sinceRaw = url.searchParams.get('since');
@@ -132,8 +171,8 @@ export class WsHub {
         ? Math.floor(parsedSince)
         : null;
 
-    const snapshot = await this.snapshotLoader.getMatchSnapshot(matchId);
-    if (!snapshot) {
+    const initialFrame = await this.getCachedSnapshotFrame(matchId);
+    if (!initialFrame) {
       this.safeSend(
         ws,
         JSON.stringify({ type: 'error', message: `Match "${matchId}" not found.` })
@@ -148,7 +187,7 @@ export class WsHub {
       matchId,
       replaying: true,
       buffer: [],
-      lastDeliveredSeq: sinceSeq !== null ? sinceSeq : snapshot.lastSeq,
+      lastDeliveredSeq: sinceSeq !== null ? sinceSeq : initialFrame.seq,
       isAlive: true,
     };
 
@@ -188,17 +227,8 @@ export class WsHub {
         }
       }
 
-      const freshSnapshot = (await this.snapshotLoader.getMatchSnapshot(matchId)) || snapshot;
-      const recentChat = await this.store.getRecentChat(matchId, 40);
-      this.safeSend(
-        ws,
-        JSON.stringify({
-          type: 'snapshot',
-          matchId,
-          match: freshSnapshot,
-          chat: recentChat,
-        })
-      );
+      const freshFrame = (await this.getCachedSnapshotFrame(matchId)) || initialFrame;
+      this.safeSend(ws, freshFrame.json);
 
       // Drain buffered live events that occurred during DB replay without duplicates
       client.buffer.sort((a, b) => {
@@ -229,11 +259,32 @@ export class WsHub {
   }
 
   private fanOutEvent(event: RealtimeEvent): void {
+    if (
+      event.type === 'ball' ||
+      event.type === 'chat' ||
+      event.type === 'match_state' ||
+      event.type === 'innings_summary' ||
+      event.type === 'commentary_update'
+    ) {
+      this.cachedSnapshots.delete(event.matchId);
+    }
+
     const room = this.rooms.get(event.matchId);
     if (!room || room.size === 0) return;
 
-    // Serialize once for all connected clients in the room (<1ms fanout for 50+ clients)
-    const serialized = JSON.stringify(event);
+    // Serialize once for all connected clients in the room; trim redundant arrays on ball frames
+    let serialized: string;
+    if (event.type === 'ball') {
+      const compactMatch = {
+        ...event.match,
+        recentBalls: [],
+        teamA: { ...event.match.teamA, players: [], bowlers: [] },
+        teamB: { ...event.match.teamB, players: [], bowlers: [] },
+      };
+      serialized = JSON.stringify({ ...event, match: compactMatch });
+    } else {
+      serialized = JSON.stringify(event);
+    }
 
     for (const client of room) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;

@@ -30,7 +30,6 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
-  if (url.origin !== self.location.origin) return;
   if (url.pathname === '/ws') return;
 
   // Network-first with cache fallback for live match scorecard endpoints (offline PWA scorecard)
@@ -55,6 +54,8 @@ self.addEventListener('fetch', (event) => {
     );
     return;
   }
+
+  if (url.origin !== self.location.origin) return;
 
   // Navigation requests: network-first, fall back to cached app shell
   if (req.mode === 'navigate') {

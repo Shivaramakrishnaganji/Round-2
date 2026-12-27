@@ -1,21 +1,19 @@
 import type { AppConfig } from '../config.js';
-import { PostgresStore } from './postgresStore.js';
-import { SqliteStore } from './sqliteStore.js';
 import type { DataStore } from './types.js';
 
 export * from './types.js';
-export { PostgresStore } from './postgresStore.js';
-export { SqliteStore } from './sqliteStore.js';
 
-export function createDataStore(config: AppConfig): DataStore {
+export async function createDataStore(config: AppConfig): Promise<DataStore> {
   if (
     config.databaseUrl.startsWith('postgres://') ||
     config.databaseUrl.startsWith('postgresql://')
   ) {
+    const { PostgresStore } = await import('./postgresStore.js');
     return new PostgresStore(config.databaseUrl);
   }
   const sqliteFile = config.databaseUrl.startsWith('sqlite:')
     ? config.databaseUrl.slice('sqlite:'.length)
     : config.sqlitePath;
+  const { SqliteStore } = await import('./sqliteStore.js');
   return new SqliteStore(sqliteFile);
 }

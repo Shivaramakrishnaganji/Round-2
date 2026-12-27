@@ -30,10 +30,23 @@ export class PostgresStore implements DataStore {
   private readonly pool: Pool;
 
   constructor(connectionString: string) {
+    const lower = connectionString.toLowerCase();
+    const disableSsl = lower.includes('sslmode=disable');
+    const needsSsl =
+      !disableSsl &&
+      (lower.includes('sslmode=require') ||
+        lower.includes('ssl=true') ||
+        lower.includes('render.com') ||
+        lower.includes('neon.tech') ||
+        lower.includes('supabase.') ||
+        lower.includes('railway.app') ||
+        process.env.DB_SSL === 'true');
+
     this.pool = new Pool({
       connectionString,
       max: 20,
       idleTimeoutMillis: 30000,
+      ...(needsSsl ? { ssl: { rejectUnauthorized: false } } : {}),
     });
   }
 
